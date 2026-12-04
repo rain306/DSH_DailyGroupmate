@@ -1,14 +1,20 @@
 # 今日群友
 
+[![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#安装和开始使用)
+[![插件版本 v1.2.8](https://img.shields.io/badge/Release-v1.2.8-238636)](https://github.com/rain306/DSH_DailyGroupmate/releases/tag/v1.2.8)
+[![AstrBot 4.13 至 4.x](https://img.shields.io/badge/AstrBot-4.13%E2%80%934.x-6F42C1)](#安装和开始使用)
+[![MIT 许可证](https://img.shields.io/badge/License-MIT-59636E)](LICENSE)
+
 在 QQ 群里 @ 一位群友，把对方的头像生成一张「今日外貌」插画。开启当天缓存后，同一个群里的同一位群友可以重复查看当天的图片，也可以用重抽指令换一张。
 
 ## 安装和开始使用
 
-适用于通过 NapCat 等 OneBot v11 服务接入的 QQ（AstrBot 适配器为 `aiocqhttp`）。支持 AstrBot `>=4.13,<5`，Python 依赖见 `requirements.txt`。
+适用于通过 NapCat 等 OneBot v11 服务接入的 QQ（AstrBot 适配器为 `aiocqhttp`）。支持 AstrBot `>=4.13,<5`。插件使用 Python 编写，已在 Python 3.12 环境验证，依赖见 [requirements.txt](requirements.txt)。 Windows 和 Linux 上的 AstrBot 使用同一个插件 ZIP。
 
-1. 在 AstrBot WebUI 打开 **插件 → 已安装 → 安装插件**，上传 `astrbot_plugin_today.zip`。
-2. 打开 **今日群友 → 插件配置**，打开「生图接口」，选择已配置的图生图模型或填入生图服务设置，再保存。
-3. 在已接入的 QQ 群发送 `/今日群友 @某人`。在 QQ 输入框中从成员列表选中对方即可。
+1. 登录有仓库访问权限的 GitHub 账号，下载 [最新安装包 `astrbot_plugin_today.zip`](https://github.com/rain306/DSH_DailyGroupmate/releases/latest/download/astrbot_plugin_today.zip)。
+2. 在 AstrBot WebUI 的 **插件 → 已安装 → 安装插件** 中选择从文件安装，上传下载的 ZIP。
+3. 打开 **今日群友 → 插件配置 → 生图接口**，选择已配置的图生图模型，或填入生图服务设置，然后保存。
+4. 在已接入的 QQ 群输入 `/今日群友`，再从 QQ 成员列表 @ 对方。
 
 从 GitHub 的 **Code → Download ZIP** 下载源码时，可解压后把包含 `metadata.yaml` 的目录放到 AstrBot 数据目录的 `plugins/astrbot_plugin_today/`，安装 `requirements.txt` 中的依赖，再加载插件。
 
@@ -17,9 +23,9 @@
 将下面整段复制给 DSH。仓库访问使用你本机已登录且有权限的 GitHub 账号。
 
 ```text
-请帮我在当前使用的 AstrBot 上安装或更新「今日群友」插件。源码在 https://github.com/rain306/DSH_DailyGroupmate 的 main 分支。
+请帮我在当前使用的 AstrBot 上安装或更新「今日群友」插件。仓库是 https://github.com/rain306/DSH_DailyGroupmate，安装包在 Releases。
 
-1. 确认当前的 AstrBot 实例、版本和数据目录。用本机已有的 GitHub 登录下载源码；如果 AstrBot 在远程服务器上，通过已配置的 SSH 同步过去。
+1. 确认当前的 AstrBot 实例、版本和数据目录。复用本机已有的 GitHub 登录，获取最新 Release 中的 astrbot_plugin_today.zip。如果 AstrBot 在远程服务器上，通过已配置的 SSH 同步安装包。
 2. 把插件安装到 AstrBot 数据目录的 plugins/astrbot_plugin_today，并按 requirements.txt 检查依赖。如果已经装过，备份旧插件文件并保留现有插件配置、数据和当天缓存。
 3. 在 AstrBot 已配置的模型中选择支持图生图的模型，也可填写同一服务商的接口地址、API Key 和模型。有可用的既有生图配置时保留它。
 4. 加载插件并核对版本、加载状态和生图接口配置。把安装结果和使用指令 /今日群友 @某人 告诉我；如果缺少必要配置，请说明要在 WebUI 填哪些字段。
