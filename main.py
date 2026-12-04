@@ -1,4 +1,4 @@
-"""今日群友：按群友头像生成今日外貌，支持独立生图和复用生图插件。"""
+"""今日群友：按群友头像生成今日外貌。"""
 from __future__ import annotations
 
 import asyncio
@@ -27,11 +27,11 @@ from astrbot.core.message.message_event_result import MessageChain
 from astrbot.api.star import Context, Star, register
 from astrbot.core.star.star_tools import StarTools
 
-CONFIG_PATH = "/AstrBot/data/config/openai_image_config.json"
 PLUGIN_DIR = Path(__file__).resolve().parent
 PLUGIN_POOLS = str(PLUGIN_DIR / "data" / "appearance_pools.json")
 PLUGIN_VECTORS = str(PLUGIN_DIR / "data" / "appearance_vectors.json")
 OPENAI_IMAGE_BASE = "https://api.openai.com/v1"
+DEFAULT_IMAGE_MODEL = "gpt-image-2.6-flare"
 DASHSCOPE_EMBEDDING_ENDPOINT = (
     "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding"
 )
@@ -59,10 +59,6 @@ def _key(event):
     if gid:
         return f"{platform}:group:{gid}"
     return f"{platform}:private:{event.get_sender_id()}"
-
-
-def _cfg():
-    return _load_json(CONFIG_PATH)
 
 
 FIXED_HOLIDAYS = {
@@ -126,36 +122,22 @@ def _api_address(value):
     return str(value or "").strip().rstrip("/")
 
 
-def _image_service(config, core_config):
+def _image_service(config):
     image = config.get("image_api") or {}
     image_key = str(image.get("api_key") or "").strip()
     legacy_key = str(config.get("api_key") or "").strip()
-    legacy = {
-        "base_url": _api_address(config.get("api_base")) or (OPENAI_IMAGE_BASE if legacy_key else ""),
-        "api_key": legacy_key,
-        "model": config.get("model"),
-    }
-    core = {**core_config, "base_url": _api_address(core_config.get("base_url")) or OPENAI_IMAGE_BASE}
-    sources = (legacy, core)
-    base = _api_address(image.get("base_url"))
-    if not base:
-        if image_key:
-            base = OPENAI_IMAGE_BASE
-        else:
-            base = legacy["base_url"] or next(
-                (_api_address(item["base_url"]) for item in sources
-                 if _api_address(item.get("base_url")) and str(item.get("api_key") or "").strip()),
-                OPENAI_IMAGE_BASE,
-            )
-    # The complete API base identifies the credential's service and tenant.
-    source = next(
-        (item for item in sources
-         if _api_address(item.get("base_url")) == base and str(item.get("api_key") or "").strip()),
-        {},
-    )
-    key = image_key or str(source.get("api_key") or "").strip()
-    proxy = image.get("proxy") or config.get("proxy") or source.get("proxy")
-    model = str(image.get("model") or source.get("model") or "gpt-image-2.6-flare")
+    legacy_base = _api_address(config.get("api_base")) or OPENAI_IMAGE_BASE
+    base = _api_address(image.get("base_url")) or (OPENAI_IMAGE_BASE if image_key else legacy_base)
+
+    # Reuse a saved key only at its original API base.
+    same_legacy_base = base == legacy_base
+    key = image_key or (legacy_key if same_legacy_base else "")
+    proxy = image.get("proxy") or config.get("proxy")
+    model = str(image.get("model") or "").strip()
+    if not model and same_legacy_base:
+        model = str(config.get("model") or "").strip()
+    if not model and base == OPENAI_IMAGE_BASE:
+        model = DEFAULT_IMAGE_MODEL
     return base, key, proxy, model
 
 
@@ -488,7 +470,7 @@ def _core_error(result):
     return "本次生图失败，请稍后再试或检查生图配置。"
 
 
-@register("today", "local", "今日群友", "1.2.6")
+@register("today", "local", "今日群友", "1.2.7")
 class MoyuToday(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context, config)
@@ -504,7 +486,8 @@ class MoyuToday(Star):
             self.data_dir = Path("/AstrBot/data/plugin_data/astrbot_plugin_today")
 
     async def _generate(self, event, prompt, avatar):
-        if self.config.get("standalone", False):
+        image_config = self.config.get("image_api") or {}
+        if self.config.get("standalone", True) or image_config.get("provider_id"):
             return await self._generate_direct(event, prompt, avatar)
 
         tool = self.context.get_llm_tool_manager().get_func("generate_image_openai")
@@ -538,7 +521,6 @@ class MoyuToday(Star):
         return result, None
 
     async def _generate_direct(self, event, prompt, avatar):
-        cfg = _cfg()
         img = self.config.get("image_api") or {}
         out = self.config.get("image_output") or {}
         provider_id = str(img.get("provider_id") or "").strip()
@@ -558,15 +540,17 @@ class MoyuToday(Star):
             if not key:
                 return "请在 AstrBot 模型设置中为所选生图模型配置 API Key。", None
         else:
-            base, key, proxy, model = _image_service(self.config, cfg)
+            base, key, proxy, model = _image_service(self.config)
             if not key:
                 return "请在今日群友的生图接口中选择模型，或填写与接口地址对应的 API Key。", None
-        size = str(out.get("size") or img.get("size") or self.config.get("size") or cfg.get("default_size") or "1024x1024")
-        quality = str(out.get("quality") or img.get("quality") or self.config.get("quality") or cfg.get("default_quality") or "medium")
+            if not model:
+                return "请在今日群友的生图接口中填写服务商提供的图生图模型名称。", None
+        size = str(out.get("size") or img.get("size") or self.config.get("size") or "1024x1024")
+        quality = str(out.get("quality") or img.get("quality") or self.config.get("quality") or "medium")
         background = str(out.get("background") or img.get("background") or self.config.get("background") or "opaque")
         output_format = str(out.get("output_format") or "png")
         try:
-            timeout = int(img.get("timeout") or self.config.get("timeout") or cfg.get("timeout") or 300)
+            timeout = int(img.get("timeout") or self.config.get("timeout") or 300)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
                 async with session.get(avatar, proxy=proxy) as response:
                     raw = await response.read()

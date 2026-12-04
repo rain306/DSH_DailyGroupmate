@@ -6,10 +6,10 @@
     "hint": "关闭后 /今日群友 等命令不工作"
   },
   "standalone": {
-    "description": "独立生图模式",
+    "description": "直接生图",
     "type": "bool",
-    "default": false,
-    "hint": "开启后不使用 openai_image，直接调用下面配置的生图接口"
+    "default": true,
+    "invisible": true
   },
   "cache_enable": {
     "description": "当天缓存",
@@ -32,7 +32,7 @@
   "image_api": {
     "description": "生图接口",
     "type": "object",
-    "hint": "独立生图时使用，可选择 AstrBot 中已有的模型，也可以填写图生图接口",
+    "hint": "选择 AstrBot 中已有的图生图模型，或填写服务商提供的接口",
     "items": {
       "provider_id": {
         "description": "从 AstrBot 选择生图模型",
@@ -45,20 +45,20 @@
         "description": "接口地址",
         "type": "string",
         "default": "",
-        "hint": "填支持图生图的服务基础地址。只填 Key 时使用 OpenAI 官方接口；地址和 Key 都留空时尝试复用 OpenAI 生图插件的服务"
+        "hint": "填写服务商的 API 基础地址，例如 https://api.openai.com/v1。留空使用 OpenAI 官方接口"
       },
       "api_key": {
         "description": "生图 API Key",
         "type": "string",
         "default": "",
-        "hint": "填写该接口对应的 API Key；留空时只复用相同接口地址的 Key",
+        "hint": "手动配置时填写所用接口的 API Key。在上方选中 AstrBot 模型时会使用该模型的 Key",
         "secret": true
       },
       "model": {
         "description": "生图模型",
         "type": "string",
         "default": "",
-        "hint": "填写该接口支持的图生图模型；留空时优先使用相同地址的 OpenAI 生图插件模型"
+        "hint": "填写所用接口的图生图模型名称。使用 OpenAI 官方接口时，留空使用 gpt-image-2.6-flare"
       },
       "proxy": {
         "description": "代理地址",
@@ -495,7 +495,7 @@
   "image_output": {
     "description": "图片输出",
     "type": "object",
-    "hint": "独立生图时使用；复用生图插件时由该插件控制输出",
+    "hint": "设置生成图片的画幅、质量和背景",
     "items": {
       "size": {
         "description": "图片尺寸",
