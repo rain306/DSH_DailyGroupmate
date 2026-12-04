@@ -1,0 +1,525 @@
+{
+  "enable": {
+    "description": "启用今日群友",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后 /今日群友 等命令不工作"
+  },
+  "standalone": {
+    "description": "独立生图模式",
+    "type": "bool",
+    "default": false,
+    "hint": "开启后不使用 openai_image，直接调用下面配置的生图接口"
+  },
+  "cache_enable": {
+    "description": "当天缓存",
+    "type": "bool",
+    "default": true,
+    "hint": "同一群友当天只生成一次；关闭后每次都会重新生成"
+  },
+  "enable_reroll": {
+    "description": "允许重抽",
+    "type": "bool",
+    "default": true,
+    "hint": "关闭后 /重抽今日群友 不可用"
+  },
+  "cache_dir": {
+    "description": "缓存目录",
+    "type": "string",
+    "default": "",
+    "hint": "留空使用插件数据目录下的 avatar_cache"
+  },
+  "image_api": {
+    "description": "生图接口",
+    "type": "object",
+    "hint": "独立模式使用；兼容 OpenAI /images/edits 的接口",
+    "items": {
+      "base_url": {
+        "description": "接口地址",
+        "type": "string",
+        "default": "",
+        "hint": "留空使用 AstrBot 当前默认模型服务商的接口地址"
+      },
+      "api_key": {
+        "description": "生图 API Key",
+        "type": "string",
+        "default": "",
+        "hint": "独立模式必填；留空时尝试复用 openai_image 配置",
+        "_secret": true
+      },
+      "model": {
+        "description": "生图模型",
+        "type": "string",
+        "default": "",
+        "hint": "留空使用 AstrBot 当前默认模型；图片模型建议仍单独填写"
+      },
+      "proxy": {
+        "description": "代理地址",
+        "type": "string",
+        "default": "",
+        "hint": "例如 http://172.18.0.1:7899，留空直连"
+      },
+      "timeout": {
+        "description": "超时秒数",
+        "type": "int",
+        "default": 300
+      }
+    }
+  },
+  "embedding_api": {
+    "description": "向量接口",
+    "type": "object",
+    "hint": "用于语义加权；不配置也可以按标签权重抽样",
+    "items": {
+      "api_key": {
+        "description": "向量 API Key",
+        "type": "string",
+        "default": "",
+        "hint": "留空时复用 AstrBot 的 dashscope_embedding key",
+        "_secret": true
+      },
+      "endpoint": {
+        "description": "向量接口地址",
+        "type": "string",
+        "default": "",
+        "hint": "留空使用 DashScope 默认向量接口"
+      },
+      "model": {
+        "description": "向量模型",
+        "type": "string",
+        "default": "",
+        "hint": "留空使用 DashScope 默认向量模型"
+      },
+      "dimension": {
+        "description": "向量维度",
+        "type": "int",
+        "default": 1024
+      },
+      "timeout": {
+        "description": "超时秒数",
+        "type": "int",
+        "default": 8
+      }
+    }
+  },
+  "pools": {
+    "description": "词条池",
+    "type": "object",
+    "hint": "内置词条池已随插件附带；这里只用来追加自定义词条，不需要填路径",
+    "items": {
+      "use_vectors": {
+        "description": "启用语义向量",
+        "type": "bool",
+        "default": true,
+        "hint": "关闭后只按标签/稀有度/日期权重抽样"
+      },
+      "custom": {
+        "description": "追加自定义词条",
+        "type": "object",
+        "hint": "按分类添加；留空完全不影响内置池",
+        "items": {
+          "species": {
+            "description": "物种",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "hair_style": {
+            "description": "发型",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "hair_color": {
+            "description": "发色",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "eye_color": {
+            "description": "瞳色",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "top": {
+            "description": "上衣",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "bottom": {
+            "description": "下装",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "outerwear": {
+            "description": "外套",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "footwear": {
+            "description": "鞋履",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "accessory": {
+            "description": "配饰",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "expression": {
+            "description": "表情",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "pose": {
+            "description": "动作",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "scene": {
+            "description": "场景",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          },
+          "style": {
+            "description": "画风",
+            "type": "list",
+            "default": [],
+            "hint": "一行一个。可只写词条，也可写成：词条|标签1,标签2|N/R/SR/SSR/UR"
+          }
+        }
+      },
+      "category_weights": {
+        "description": "分类抽取权重",
+        "type": "object",
+        "hint": "设为 0 时跳过该分类，默认权重为 1。",
+        "items": {
+          "species": {
+            "description": "物种权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "hair_style": {
+            "description": "发型权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "hair_color": {
+            "description": "发色权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "eye_color": {
+            "description": "瞳色权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "top": {
+            "description": "上衣权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "bottom": {
+            "description": "下装权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "outerwear": {
+            "description": "外套权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "footwear": {
+            "description": "鞋履权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "accessory": {
+            "description": "配饰权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "expression": {
+            "description": "表情权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "pose": {
+            "description": "动作权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "scene": {
+            "description": "场景权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          },
+          "style": {
+            "description": "画风权重",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.1
+            },
+            "hint": "设为 0 时跳过此分类。"
+          }
+        }
+      }
+    }
+  },
+  "logic": {
+    "description": "调用逻辑",
+    "type": "object",
+    "hint": "调整生成提示词的首尾；留空使用内置规则",
+    "items": {
+      "mode": {
+        "description": "抽取模式",
+        "type": "string",
+        "options": [
+          "均衡",
+          "标签优先",
+          "稀有度优先",
+          "纯随机"
+        ],
+        "default": "均衡",
+        "hint": "均衡=标签/稀有度/语义综合；标签优先=更贴合当天语境；稀有度优先=更容易出高稀有；纯随机=不看权重"
+      },
+      "tag_boost": {
+        "description": "标签匹配加成",
+        "type": "float",
+        "default": 0.9,
+        "slider": {
+          "min": 0.0,
+          "max": 3.0,
+          "step": 0.1
+        },
+        "hint": "词条标签和当天语境重合时提高权重"
+      },
+      "semantic_weight": {
+        "description": "语义相似权重",
+        "type": "float",
+        "default": 0.8,
+        "slider": {
+          "min": 0.0,
+          "max": 3.0,
+          "step": 0.1
+        },
+        "hint": "启用向量后，词条与当天语境的相似度加成"
+      },
+      "holiday_boost": {
+        "description": "节日加成",
+        "type": "float",
+        "default": 2.2,
+        "slider": {
+          "min": 1.0,
+          "max": 5.0,
+          "step": 0.1
+        },
+        "hint": "今天是节日时，节日词条的权重倍数"
+      },
+      "season_filter": {
+        "description": "季节过滤",
+        "type": "bool",
+        "default": true,
+        "hint": "冬天避开短裤凉鞋，夏天避开毛领大衣"
+      },
+      "rarity_weights": {
+        "description": "稀有度权重",
+        "type": "object",
+        "hint": "越高越容易抽到对应稀有度；纯随机模式不看这里",
+        "items": {
+          "N": {
+            "description": "N 普通",
+            "type": "float",
+            "default": 1.0,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.05
+            }
+          },
+          "R": {
+            "description": "R 稀有",
+            "type": "float",
+            "default": 0.55,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.05
+            }
+          },
+          "SR": {
+            "description": "SR 史诗",
+            "type": "float",
+            "default": 0.22,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.05
+            }
+          },
+          "SSR": {
+            "description": "SSR 传说",
+            "type": "float",
+            "default": 0.06,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.01
+            }
+          },
+          "UR": {
+            "description": "UR 神话",
+            "type": "float",
+            "default": 0.015,
+            "slider": {
+              "min": 0.0,
+              "max": 5.0,
+              "step": 0.005
+            }
+          }
+        }
+      },
+      "prompt_header": {
+        "description": "提示词开头（进阶）",
+        "type": "text",
+        "default": "",
+        "hint": "留空使用内置规则；不懂就不要改"
+      },
+      "prompt_tail": {
+        "description": "提示词结尾（进阶）",
+        "type": "text",
+        "default": "",
+        "hint": "留空使用内置规则；不懂就不要改"
+      }
+    }
+  },
+  "image_output": {
+    "description": "图片输出",
+    "type": "object",
+    "hint": "只影响最终出图的尺寸、质量和背景，不影响生图接口",
+    "items": {
+      "size": {
+        "description": "图片尺寸",
+        "type": "string",
+        "options": [
+          "1024x1024",
+          "1536x1024",
+          "1024x1536"
+        ],
+        "default": "1024x1024"
+      },
+      "quality": {
+        "description": "图片质量",
+        "type": "string",
+        "options": [
+          "low",
+          "medium",
+          "high"
+        ],
+        "default": "medium"
+      },
+      "background": {
+        "description": "背景模式",
+        "type": "string",
+        "options": [
+          "opaque",
+          "auto",
+          "transparent"
+        ],
+        "default": "opaque"
+      },
+      "output_format": {
+        "description": "输出格式",
+        "type": "string",
+        "options": [
+          "png"
+        ],
+        "default": "png"
+      }
+    }
+  }
+}
