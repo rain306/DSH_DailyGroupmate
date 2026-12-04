@@ -470,20 +470,33 @@ def _core_error(result):
     return "本次生图失败，请稍后再试或检查生图配置。"
 
 
-@register("today", "local", "今日群友", "1.2.7")
+@register("today", "local", "今日群友", "1.2.8")
 class MoyuToday(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context, config)
         self.config = dict(config or {})
         self._cache_locks = WeakValueDictionary()
         schema = getattr(config, "schema", None)
-        if schema:
-            models = sorted(p.provider_config["id"] for p in context.get_all_embedding_providers())
-            schema["embedding_api"]["items"]["provider_id"]["options"] = [MANUAL_EMBEDDING, *models]
+        self._embedding_picker = schema["embedding_api"]["items"]["provider_id"] if schema else None
+        self._refresh_embedding_choices()
         try:
             self.data_dir = Path(StarTools.get_data_dir())
         except Exception:
             self.data_dir = Path("/AstrBot/data/plugin_data/astrbot_plugin_today")
+
+    def _refresh_embedding_choices(self):
+        if self._embedding_picker is None:
+            return
+        model_ids = sorted(
+            provider.provider_config["id"]
+            for provider in self.context.get_all_embedding_providers()
+        )
+        self._embedding_picker["options"] = [MANUAL_EMBEDDING, *model_ids]
+
+    @filter.on_astrbot_loaded()
+    async def refresh_models_after_startup(self):
+        # AstrBot constructs plugins before initializing its providers on cold start.
+        self._refresh_embedding_choices()
 
     async def _generate(self, event, prompt, avatar):
         image_config = self.config.get("image_api") or {}
