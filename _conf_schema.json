@@ -27,7 +27,7 @@
     "description": "缓存目录",
     "type": "string",
     "default": "",
-    "hint": "留空使用插件数据目录下的 avatar_cache"
+    "hint": "开启当天缓存后使用；留空时存于插件数据目录下的 avatar_cache"
   },
   "image_api": {
     "description": "生图接口",
@@ -93,7 +93,8 @@
       "dimension": {
         "description": "向量维度",
         "type": "int",
-        "default": 1024
+        "default": 1024,
+        "hint": "内置向量库使用 1024 维；没有兼容的词条向量时按标签等权重抽取"
       },
       "timeout": {
         "description": "超时秒数",
@@ -353,7 +354,7 @@
   "logic": {
     "description": "调用逻辑",
     "type": "object",
-    "hint": "调整生成提示词的首尾；留空使用内置规则",
+    "hint": "选择抽取模式，调整季节筛选、词条权重和提示词",
     "items": {
       "mode": {
         "description": "抽取模式",
@@ -467,20 +468,20 @@
         "description": "提示词开头（进阶）",
         "type": "text",
         "default": "",
-        "hint": "留空使用内置规则；不懂就不要改"
+        "hint": "替换内置的头像人物保留规则；留空时使用内置规则"
       },
       "prompt_tail": {
         "description": "提示词结尾（进阶）",
         "type": "text",
         "default": "",
-        "hint": "留空使用内置规则；不懂就不要改"
+        "hint": "添加在抽取的词条之后，例如补充光线或构图要求"
       }
     }
   },
   "image_output": {
     "description": "图片输出",
     "type": "object",
-    "hint": "只影响最终出图的尺寸、质量和背景，不影响生图接口",
+    "hint": "独立生图时使用；复用生图插件时由该插件控制输出",
     "items": {
       "size": {
         "description": "图片尺寸",
@@ -505,6 +506,7 @@
       "background": {
         "description": "背景模式",
         "type": "string",
+        "hint": "opaque 为不透明，auto 由模型决定，transparent 需要模型支持透明背景",
         "options": [
           "opaque",
           "auto",

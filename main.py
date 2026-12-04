@@ -1,4 +1,4 @@
-"""今日群友：按群友头像生成今日外貌，复用 openai_image 的生图工具。"""
+"""今日群友：按群友头像生成今日外貌，支持独立生图和复用生图插件。"""
 from __future__ import annotations
 
 import asyncio
@@ -323,8 +323,19 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
     rng = random.Random(seed)
     mode = _pick_mode(logic)
     use_semantics = use_vectors and mode in ("balanced", "tag_first") and _weight(logic, "semantic_weight", 0.8) > 0
-    all_vecs = _load_appearance_vectors(vectors_path) if use_semantics else {}
-    ctx_vec = await _embed_text(label + "，" + "，".join(sorted(ctx)), embedding_cfg) if all_vecs else None
+    pool_vectors = {}
+    if use_semantics:
+        dimension = int((embedding_cfg or {}).get("dimension") or 1024)
+        for category, entries in _load_appearance_vectors(vectors_path).items():
+            compatible = {
+                entry["text"]: entry["vector"]
+                for entry in entries
+                if len(entry.get("vector") or ()) == dimension
+            }
+            if compatible:
+                pool_vectors[category] = compatible
+    ctx_vec = await _embed_text(label + "，" + "，".join(sorted(ctx)), embedding_cfg) if pool_vectors else None
+
     def pick(key, species_vec=None, wardrobe_items=()):
         weight = _weight(cat_weights, key, 1.0)
         if not weight or (weight < 1 and rng.random() >= weight):
@@ -336,9 +347,8 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
         ]
         if mode == "balanced" and suitable_wardrobe and rng.random() < 0.85:
             return rng.choice(suitable_wardrobe)
-        pv = {x["text"]: x["vector"] for x in (all_vecs.get(key) or []) if x.get("vector")}
         return _weighted_pick(
-            pools.get(key) or [], ctx, rng, holiday, season, pv, ctx_vec,
+            pools.get(key) or [], ctx, rng, holiday, season, pool_vectors.get(key), ctx_vec,
             species_vec=species_vec, logic=logic,
         )
     lineage = pick("species")
@@ -356,7 +366,7 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
             species_rarity = str(v_item.get("rarity") or species_rarity)
     no_hair = bool(v_item.get("hairless")) if variants else False
     no_eyes = bool(v_item.get("no_eyes")) if variants else False
-    species_vec = await _embed_text(species_desc, embedding_cfg) if all_vecs and species_desc else None
+    species_vec = await _embed_text(species_desc, embedding_cfg) if pool_vectors and species_desc else None
     wardrobe = species_item.get("wardrobe") or {}
 
     def choose(key):
@@ -401,7 +411,6 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
         if fields:
             parts.append("；".join(f"{title}：{value}" for _, title, value in fields) + "。")
             summary.append("；".join(f"{title}：{marked(key, value)}" for key, title, value in fields))
-    parts.append("方形头像构图，二次元插画，完整的环境背景，不要纯白或透明背景，不要留白。")
     if prompt_tail:
         parts.append(prompt_tail)
     if extra:
@@ -477,7 +486,7 @@ def _core_error(result):
     return "本次生图失败，请稍后再试或检查生图配置。"
 
 
-@register("today", "local", "今日群友", "1.2.4")
+@register("today", "local", "今日群友", "1.2.5")
 class MoyuToday(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context, config)
@@ -532,6 +541,7 @@ class MoyuToday(Star):
         size = str(out.get("size") or img.get("size") or self.config.get("size") or cfg.get("default_size") or "1024x1024")
         quality = str(out.get("quality") or img.get("quality") or self.config.get("quality") or cfg.get("default_quality") or "medium")
         background = str(out.get("background") or img.get("background") or self.config.get("background") or "opaque")
+        output_format = str(out.get("output_format") or "png")
         try:
             timeout = int(img.get("timeout") or self.config.get("timeout") or cfg.get("timeout") or 300)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
@@ -542,7 +552,7 @@ class MoyuToday(Star):
                 form = aiohttp.FormData()
                 for field, value in {
                     "model": model, "prompt": prompt, "size": size, "quality": quality,
-                    "n": "1", "background": background,
+                    "n": "1", "background": background, "output_format": output_format,
                 }.items():
                     form.add_field(field, value)
                 form.add_field("image[]", raw, filename="avatar.png", content_type="image/png")
@@ -658,7 +668,8 @@ class MoyuToday(Star):
                 )
             except Exception as exc:
                 logger.warning("[today] appearance pool unavailable: %s", type(exc).__name__)
-                prompt = "保持头像人物的面部特征和辨识度，画成精致的二次元头像，方形构图。"
+                prompt = str(logic.get("prompt_header") or "保持头像人物的面部特征和辨识度，画成精致的二次元头像。")
+                prompt += str(logic.get("prompt_tail") or "")
                 if extra:
                     prompt += "额外要求：" + extra
                 summary = ""
