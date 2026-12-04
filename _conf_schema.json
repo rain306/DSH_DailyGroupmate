@@ -15,7 +15,7 @@
     "description": "当天缓存",
     "type": "bool",
     "default": true,
-    "hint": "同一群友当天只生成一次；关闭后每次都会重新生成"
+    "hint": "开启后可复用同群同人的当天结果；关闭后每次重新生成，且不保存当天缓存"
   },
   "enable_reroll": {
     "description": "允许重抽",
@@ -38,26 +38,26 @@
         "description": "接口地址",
         "type": "string",
         "default": "",
-        "hint": "留空使用 AstrBot 当前默认模型服务商的接口地址"
+        "hint": "填支持图生图的服务基础地址。只填 Key 时使用 OpenAI 官方接口；地址和 Key 都留空时尝试复用已配置的生图服务"
       },
       "api_key": {
         "description": "生图 API Key",
         "type": "string",
         "default": "",
-        "hint": "独立模式必填；留空时尝试复用 openai_image 配置",
-        "_secret": true
+        "hint": "填写该接口对应的 API Key；留空时只复用相同接口地址的 Key",
+        "secret": true
       },
       "model": {
         "description": "生图模型",
         "type": "string",
         "default": "",
-        "hint": "留空使用 AstrBot 当前默认模型；图片模型建议仍单独填写"
+        "hint": "建议填写服务商提供的图生图模型；留空时优先使用同一接口的已配置模型"
       },
       "proxy": {
         "description": "代理地址",
         "type": "string",
         "default": "",
-        "hint": "例如 http://172.18.0.1:7899，留空直连"
+        "hint": "选填实际可达的代理地址，如 http://127.0.0.1:7890。留空时优先沿用已配置的代理，否则直连"
       },
       "timeout": {
         "description": "超时秒数",
@@ -75,8 +75,8 @@
         "description": "向量 API Key",
         "type": "string",
         "default": "",
-        "hint": "留空时复用 AstrBot 的 dashscope_embedding key",
-        "_secret": true
+        "hint": "填写当前向量接口的 Key；留空时只复用相同地址的 dashscope_embedding Key",
+        "secret": true
       },
       "endpoint": {
         "description": "向量接口地址",
@@ -199,152 +199,152 @@
         }
       },
       "category_weights": {
-        "description": "分类抽取权重",
+        "description": "分类抽取概率",
         "type": "object",
-        "hint": "设为 0 时跳过该分类，默认权重为 1。",
+        "hint": "0 跳过此类，1 正常抽取，中间值表示抽取概率。",
         "items": {
           "species": {
-            "description": "物种权重",
+            "description": "物种概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "hair_style": {
-            "description": "发型权重",
+            "description": "发型概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "hair_color": {
-            "description": "发色权重",
+            "description": "发色概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "eye_color": {
-            "description": "瞳色权重",
+            "description": "瞳色概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "top": {
-            "description": "上衣权重",
+            "description": "上衣概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "bottom": {
-            "description": "下装权重",
+            "description": "下装概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "outerwear": {
-            "description": "外套权重",
+            "description": "外套概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "footwear": {
-            "description": "鞋履权重",
+            "description": "鞋履概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "accessory": {
-            "description": "配饰权重",
+            "description": "配饰概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "expression": {
-            "description": "表情权重",
+            "description": "表情概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "pose": {
-            "description": "动作权重",
+            "description": "动作概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "scene": {
-            "description": "场景权重",
+            "description": "场景概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           },
           "style": {
-            "description": "画风权重",
+            "description": "画风概率",
             "type": "float",
             "default": 1.0,
             "slider": {
               "min": 0.0,
-              "max": 5.0,
+              "max": 1.0,
               "step": 0.1
             },
-            "hint": "设为 0 时跳过此分类。"
+            "hint": "例如 0.5 表示约一半的生成会抽此类。"
           }
         }
       }
@@ -365,7 +365,7 @@
           "纯随机"
         ],
         "default": "均衡",
-        "hint": "均衡=标签/稀有度/语义综合；标签优先=更贴合当天语境；稀有度优先=更容易出高稀有；纯随机=不看权重"
+        "hint": "均衡综合标签、稀有度和语义；标签优先先选与当天标签相符的词条；稀有度优先按稀有度权重抽取；纯随机等概率抽取"
       },
       "tag_boost": {
         "description": "标签匹配加成",
@@ -376,7 +376,7 @@
           "max": 3.0,
           "step": 0.1
         },
-        "hint": "词条标签和当天语境重合时提高权重"
+        "hint": "词条标签与当天语境相符时提高权重；设为 0 时关闭标签加成"
       },
       "semantic_weight": {
         "description": "语义相似权重",
@@ -387,7 +387,7 @@
           "max": 3.0,
           "step": 0.1
         },
-        "hint": "启用向量后，词条与当天语境的相似度加成"
+        "hint": "启用向量后参考词条与当天语境的相似度；设为 0 时跳过向量请求"
       },
       "holiday_boost": {
         "description": "节日加成",
@@ -409,7 +409,7 @@
       "rarity_weights": {
         "description": "稀有度权重",
         "type": "object",
-        "hint": "越高越容易抽到对应稀有度；纯随机模式不看这里",
+        "hint": "数值越高越容易抽到对应稀有度；设为 0 时跳过该稀有度，纯随机模式使用等概率抽取",
         "items": {
           "N": {
             "description": "N 普通",

@@ -1,16 +1,22 @@
 """今日群友：按群友头像生成今日外貌，复用 openai_image 的生图工具。"""
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import json
+import math
 import os
 import random
 import re
-import shutil
 import tempfile
-from pathlib import Path
+from contextlib import nullcontext
 from datetime import datetime
+from functools import lru_cache
+from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import url2pathname
+from weakref import WeakValueDictionary
 
 import aiohttp
 
@@ -25,18 +31,23 @@ CONFIG_PATH = "/AstrBot/data/config/openai_image_config.json"
 PLUGIN_DIR = Path(__file__).resolve().parent
 PLUGIN_POOLS = str(PLUGIN_DIR / "data" / "appearance_pools.json")
 PLUGIN_VECTORS = str(PLUGIN_DIR / "data" / "appearance_vectors.json")
-APPEARANCE_PATH = PLUGIN_POOLS
-APPEARANCE_VECTORS_PATH = PLUGIN_VECTORS
-SESSION_PATH = "/AstrBot/data/plugin_data/openai_image_session.json"
+OPENAI_IMAGE_BASE = "https://api.openai.com/v1"
+DASHSCOPE_EMBEDDING_ENDPOINT = (
+    "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding"
+)
 BACKEND_PATH = "/AstrBot/data/plugin_data/draw_backend.json"
 RARITY_WEIGHT = {"N": 1.0, "R": 0.55, "SR": 0.22, "SSR": 0.06, "UR": 0.015}
 EMB_CACHE = {}
+QQ_NUMBER = re.compile(r"[0-9]{5,12}")
+PICK_MODES = {"均衡": "balanced", "标签优先": "tag_first", "稀有度优先": "rarity_first", "纯随机": "random"}
+FESTIVAL_TAGS = {"节日", "圣诞", "春节", "新年", "中秋", "万圣节"}
 
 
 def _load_json(path):
     try:
-        return json.load(open(path, encoding="utf-8"))
-    except Exception:
+        with open(path, encoding="utf-8-sig") as source:
+            return json.load(source)
+    except (OSError, ValueError):
         return {}
 
 
@@ -96,8 +107,8 @@ def _today_context(now):
     else:
         try:
             from lunardate import LunarDate
-            l = LunarDate.from_solar_date(now.year, month, now.day)
-            lunar = LUNAR_HOLIDAYS.get((l.month, l.day))
+            date = LunarDate.fromSolarDate(now.year, month, now.day)
+            lunar = LUNAR_HOLIDAYS.get((date.month, date.day)) if not date.isLeapMonth else None
             if lunar:
                 holiday, htags = lunar
         except Exception:
@@ -133,12 +144,51 @@ def _astrbot_defaults():
         pass
     return {}
 
-def _embedding_key():
+def _api_address(value):
+    return str(value or "").strip().rstrip("/")
+
+
+def _image_service(config, core_config):
+    image = config.get("image_api") or {}
+    image_key = str(image.get("api_key") or "").strip()
+    legacy_key = str(config.get("api_key") or "").strip()
+    legacy = {
+        "base_url": _api_address(config.get("api_base")) or (OPENAI_IMAGE_BASE if legacy_key else ""),
+        "api_key": legacy_key,
+        "model": config.get("model"),
+    }
+    core = {**core_config, "base_url": _api_address(core_config.get("base_url")) or OPENAI_IMAGE_BASE}
+    sources = (legacy, _astrbot_defaults(), core)
+    base = _api_address(image.get("base_url"))
+    if not base:
+        if image_key:
+            base = OPENAI_IMAGE_BASE
+        else:
+            base = legacy["base_url"] or next(
+                (_api_address(item["base_url"]) for item in sources
+                 if _api_address(item.get("base_url")) and str(item.get("api_key") or "").strip()),
+                OPENAI_IMAGE_BASE,
+            )
+    # The complete API base identifies the credential's service and tenant.
+    source = next(
+        (item for item in sources
+         if _api_address(item.get("base_url")) == base and str(item.get("api_key") or "").strip()),
+        {},
+    )
+    key = image_key or str(source.get("api_key") or "").strip()
+    proxy = image.get("proxy") or config.get("proxy") or source.get("proxy")
+    model = str(image.get("model") or source.get("model") or "gpt-image-2.6-flare")
+    return base, key, proxy, model
+
+
+def _embedding_key(endpoint):
     try:
         d = json.load(open("/AstrBot/data/cmd_config.json", encoding="utf-8-sig"))
         for p in d.get("provider") or []:
             if isinstance(p, dict) and p.get("id") == "dashscope_embedding":
-                return str(p.get("embedding_api_key") or "")
+                configured_endpoint = _api_address(p.get("embedding_api_base")) or DASHSCOPE_EMBEDDING_ENDPOINT
+                if configured_endpoint == endpoint:
+                    return str(p.get("embedding_api_key") or "").strip()
     except Exception:
         pass
     return ""
@@ -146,15 +196,15 @@ def _embedding_key():
 
 async def _embed_text(text, cfg=None):
     cfg = cfg or {}
-    defaults = _astrbot_defaults()
-    key = str(cfg.get("api_key") or _embedding_key() or defaults.get("api_key") or "")
+    endpoint = _api_address(cfg.get("endpoint")) or DASHSCOPE_EMBEDDING_ENDPOINT
+    key = str(cfg.get("api_key") or "").strip() or _embedding_key(endpoint)
     if not key:
         return None
-    if text in EMB_CACHE:
-        return EMB_CACHE[text]
     model = str(cfg.get("model") or "qwen3.7-text-embedding-flash")
-    endpoint = str(cfg.get("endpoint") or "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding")
     dimension = int(cfg.get("dimension") or 1024)
+    cache_key = (endpoint, model, dimension, text)
+    if cache_key in EMB_CACHE:
+        return EMB_CACHE[cache_key]
     timeout = int(cfg.get("timeout") or 8)
     try:
         payload = json.dumps({"model": model, "input": {"texts": [text]},
@@ -165,16 +215,16 @@ async def _embed_text(text, cfg=None):
                 d = await r.json(content_type=None)
         vec = (d.get("output") or {}).get("embeddings", [{}])[0].get("embedding")
         if vec:
-            if len(EMB_CACHE) > 64:
+            if len(EMB_CACHE) >= 64:
                 EMB_CACHE.clear()
-            EMB_CACHE[text] = vec
+            EMB_CACHE[cache_key] = vec
         return vec
     except Exception:
         return None
 
 
 def _cos(a, b):
-    if not a or not b:
+    if not a or not b or len(a) != len(b):
         return 0.0
     s = sum(x * y for x, y in zip(a, b))
     na = sum(x * x for x in a) ** 0.5
@@ -182,14 +232,36 @@ def _cos(a, b):
     return s / (na * nb + 1e-9)
 
 
-def _load_appearance_vectors(path=APPEARANCE_VECTORS_PATH):
+@lru_cache(maxsize=2)
+def _read_appearance_vectors(path, file_revision):
+    return _load_json(path)
+
+
+def _load_appearance_vectors(path=PLUGIN_VECTORS):
     try:
-        return json.load(open(path, encoding="utf-8"))
-    except Exception:
+        path = Path(path)
+        stat = path.stat()
+        return _read_appearance_vectors(path, (stat.st_mtime_ns, stat.st_size))
+    except OSError:
         return {}
 
 
-def _weighted_pick(items, ctx_tags, rng, holiday, season="", pool_vectors=None, ctx_vec=None, affinity=None, anti=None, prefer=None, avoid=None, species_vec=None, logic=None, cat_weight=1.0):
+def _weight(config, key, default):
+    try:
+        value = float(config.get(key, default))
+    except (TypeError, ValueError):
+        return default
+    return max(0.0, value) if math.isfinite(value) else default
+
+
+def _pick_mode(logic):
+    mode = str(logic.get("mode") or "balanced")
+    return PICK_MODES.get(mode, mode)
+
+
+def _weighted_pick(items, ctx_tags, rng, holiday, season="", pool_vectors=None, ctx_vec=None, species_vec=None, logic=None):
+    if not items:
+        return ""
     logic = logic or {}
     exclusions = SEASONAL_EXCLUSIONS.get(season, ()) if logic.get("season_filter", True) else ()
     if exclusions:
@@ -197,25 +269,28 @@ def _weighted_pick(items, ctx_tags, rng, holiday, season="", pool_vectors=None, 
             it for it in items
             if not any(word in str(it.get("text") or "") for word in exclusions)
         ] or items
-    mode = str(logic.get("mode") or "balanced")
-    mode = {"均衡": "balanced", "标签优先": "tag_first", "稀有度优先": "rarity_first", "纯随机": "random"}.get(mode, mode)
-    tag_boost = float(logic.get("tag_boost", 0.9) or 0.9)
-    semantic_weight = float(logic.get("semantic_weight", 0.8) or 0.8)
-    holiday_boost = float(logic.get("holiday_boost", 2.2) or 2.2)
+    mode = _pick_mode(logic)
+    if mode == "random":
+        return rng.choice(items)["text"]
+    tag_boost = _weight(logic, "tag_boost", 0.9)
+    semantic_weight = _weight(logic, "semantic_weight", 0.8)
+    holiday_boost = _weight(logic, "holiday_boost", 2.2)
     rarity_w = logic.get("rarity_weights") or RARITY_WEIGHT
     if not isinstance(rarity_w, dict):
         rarity_w = RARITY_WEIGHT
+    if mode == "tag_first" and tag_boost:
+        items = [item for item in items if ctx_tags.intersection(item.get("tags") or ())] or items
     scores = []
     for it in items:
         tags = set(it.get("tags") or [])
-        score = float(it.get("w") or 1)
-        score *= float(rarity_w.get(str(it.get("rarity") or "N").upper(), 1.0)) * float(cat_weight)
+        rarity = str(it.get("rarity") or "N").upper()
+        rarity_score = _weight(rarity_w, rarity, RARITY_WEIGHT.get(rarity, 1.0))
+        if mode == "rarity_first":
+            scores.append(rarity_score)
+            continue
+        score = _weight(it, "w", 1.0) * rarity_score
         score *= 1 + tag_boost * len(tags & ctx_tags)
-        if affinity:
-            score *= 1 + 0.55 * len(tags & set(affinity))
-        if anti and (tags & set(anti)):
-            score *= 0.35
-        if holiday and ("节日" in tags or "圣诞" in tags or "春节" in tags or "新年" in tags or "中秋" in tags or "万圣节" in tags):
+        if holiday and tags & FESTIVAL_TAGS:
             score *= holiday_boost
         text = str(it.get("text") or "")
         if any(word in text for word in exclusions):
@@ -228,16 +303,14 @@ def _weighted_pick(items, ctx_tags, rng, holiday, season="", pool_vectors=None, 
             vec = pool_vectors.get(text)
             if vec:
                 score *= 1 + semantic_weight * max(0.0, _cos(ctx_vec, vec))
-        if mode == "random":
-            score = 1.0 + 0.01 * len(tags)
-        elif mode == "rarity_first":
-            score = float(rarity_w.get(str(it.get("rarity") or "N").upper(), 1.0)) * float(cat_weight)
-        scores.append(max(0.01, score))
-    return rng.choices(items, weights=scores, k=1)[0]["text"]
+        scores.append(score)
+    return rng.choices(items, weights=scores, k=1)[0]["text"] if any(scores) else ""
 
 
 async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOLS, vectors_path=PLUGIN_VECTORS, use_vectors=True, embedding_cfg=None, prompt_header="", prompt_tail="", custom_pools=None, logic=None, cat_weights=None):
-    pools = json.load(open(pools_path, encoding="utf-8"))
+    pools = _load_json(pools_path)
+    if not pools:
+        raise ValueError("Appearance pool is missing or empty")
     if isinstance(custom_pools, dict):
         for _k, _v in custom_pools.items():
             if isinstance(_v, list):
@@ -248,24 +321,25 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
     label, season, ctx, holiday = _today_context(now)
     seed = int(hashlib.sha256(f"{qq}:{now.strftime('%Y-%m-%d')}:{reroll}".encode()).hexdigest()[:16], 16)
     rng = random.Random(seed)
-    all_vecs = _load_appearance_vectors(vectors_path) if use_vectors else {}
-    ctx_vec = await _embed_text(label + "，" + "，".join(sorted(ctx)), embedding_cfg) if use_vectors else None
+    mode = _pick_mode(logic)
+    use_semantics = use_vectors and mode in ("balanced", "tag_first") and _weight(logic, "semantic_weight", 0.8) > 0
+    all_vecs = _load_appearance_vectors(vectors_path) if use_semantics else {}
+    ctx_vec = await _embed_text(label + "，" + "，".join(sorted(ctx)), embedding_cfg) if all_vecs else None
     def pick(key, species_vec=None, wardrobe_items=()):
-        weight = cat_weights.get(key)
-        weight = 1.0 if weight in (None, "") else float(weight)
-        if weight <= 0:
+        weight = _weight(cat_weights, key, 1.0)
+        if not weight or (weight < 1 and rng.random() >= weight):
             return ""
         exclusions = SEASONAL_EXCLUSIONS.get(season, ()) if logic.get("season_filter", True) else ()
         suitable_wardrobe = [
             item for item in wardrobe_items
             if not any(word in item for word in exclusions)
         ]
-        if suitable_wardrobe and rng.random() < 0.85:
+        if mode == "balanced" and suitable_wardrobe and rng.random() < 0.85:
             return rng.choice(suitable_wardrobe)
         pv = {x["text"]: x["vector"] for x in (all_vecs.get(key) or []) if x.get("vector")}
         return _weighted_pick(
-            pools[key], ctx, rng, holiday, season, pv, ctx_vec,
-            species_vec=species_vec, logic=logic, cat_weight=weight,
+            pools.get(key) or [], ctx, rng, holiday, season, pv, ctx_vec,
+            species_vec=species_vec, logic=logic,
         )
     lineage = pick("species")
     species_item = next((x for x in pools.get("species") or [] if x.get("text") == lineage), {})
@@ -282,7 +356,7 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
             species_rarity = str(v_item.get("rarity") or species_rarity)
     no_hair = bool(v_item.get("hairless")) if variants else False
     no_eyes = bool(v_item.get("no_eyes")) if variants else False
-    species_vec = await _embed_text(species_desc, embedding_cfg) if use_vectors and species_desc else None
+    species_vec = await _embed_text(species_desc, embedding_cfg) if all_vecs and species_desc else None
     wardrobe = species_item.get("wardrobe") or {}
 
     def choose(key):
@@ -334,255 +408,285 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
         parts.append("额外要求：" + extra)
     return "".join(parts), "\n".join(summary)
 
+def _atomic_write(path, content):
+    fd, name = tempfile.mkstemp(prefix=".today-", dir=path.parent)
+    staged = Path(name)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(content)
+        staged.replace(path)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
+def _read_cache(paths):
+    image, metadata = paths
+    try:
+        with metadata.open(encoding="utf-8") as stream:
+            record = json.load(stream)
+        data = image.read_bytes()
+        digest = record.get("image_sha256")
+        if data and (not digest or hashlib.sha256(data).hexdigest() == digest):
+            return data, str(record.get("caption") or "")
+    except (OSError, ValueError, AttributeError):
+        pass
+    return None
 
-@register("today", "local", "今日群友", "1.2.3")
+
+def _write_cache(paths, data, caption):
+    image, metadata = paths
+    image.parent.mkdir(parents=True, exist_ok=True)
+    record = {"caption": caption, "image_sha256": hashlib.sha256(data).hexdigest()}
+    # Publish metadata first so readers can identify an interrupted write by its digest.
+    _atomic_write(metadata, json.dumps(record, ensure_ascii=False).encode("utf-8"))
+    _atomic_write(image, data)
+
+
+class _AvatarImageEvent:
+    def __init__(self, event, avatar):
+        self._event = event
+        self._avatar = Image(file=avatar)
+        self._skip_prompt_merge = True
+        self.image_path = None
+
+    def __getattr__(self, name):
+        return getattr(self._event, name)
+
+    def get_messages(self):
+        return [self._avatar]
+
+    async def send(self, message):
+        await self._event.send(message)
+        for component in getattr(message, "chain", ()):
+            value = str(getattr(component, "file", "") or "")
+            if isinstance(component, Image) and value.startswith("file:"):
+                self.image_path = Path(url2pathname(urlsplit(value).path))
+            elif isinstance(component, Image) and os.path.isabs(value):
+                self.image_path = Path(value)
+
+
+def _core_error(result):
+    if "被审核拦截" in result:
+        return "本次出图未通过内容审核，可以换个描述再试。"
+    if "没有配置" in result and "api key" in result.lower():
+        return "请在 OpenAI 生图插件中配置生图 API Key。"
+    if "SVG" in result and "参考图" in result:
+        return "请将 OpenAI 生图的输出格式设为 PNG 或 GIF。"
+    if "超时" in result or "连不上" in result:
+        return "生图服务暂时连不上，请稍后再试。"
+    return "本次生图失败，请稍后再试或检查生图配置。"
+
+
+@register("today", "local", "今日群友", "1.2.4")
 class MoyuToday(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context, config)
         self.config = dict(config or {})
-        self._last_tmp = None
+        self._cache_locks = WeakValueDictionary()
         try:
             self.data_dir = Path(StarTools.get_data_dir())
         except Exception:
             self.data_dir = Path("/AstrBot/data/plugin_data/astrbot_plugin_today")
-        self.data_dir.mkdir(parents=True, exist_ok=True)
 
-    def _session(self, event):
-        return _load_json(SESSION_PATH).get(_key(event)) or {}
+    async def _generate(self, event, prompt, avatar):
+        if self.config.get("standalone", False):
+            return await self._generate_direct(event, prompt, avatar)
 
-    async def _generate(self, event, prompt):
         tool = self.context.get_llm_tool_manager().get_func("generate_image_openai")
-        if tool and getattr(tool, "handler", None) and not self.config.get("standalone", False):
-            core = getattr(tool.handler, "__self__", None)
-            try:
-                result = await tool.handler(event, prompt, background="opaque")
-                if core is not None:
-                    self._last_tmp = core._last_images.pop(_key(event), None)
-                return result
-            except Exception as exc:
-                logger.warning("[today] core tool failed: %s", exc)
-        return await self._generate_direct(event, prompt)
+        handler = getattr(tool, "handler", None)
+        if not handler:
+            return "请启用 OpenAI 生图插件，或在今日群友配置中开启独立生图。", None
+        backend = _load_json(BACKEND_PATH).get(_key(event)) or "gpt"
+        if backend not in ("gpt", "openai"):
+            return "当前会话使用了其他绘图通道。发送 /画图接口 gpt 后再试。", None
 
-    async def _generate_direct(self, event, prompt):
+        request = _AvatarImageEvent(event, avatar)
+        try:
+            result = str(await handler(request, prompt, background="opaque"))
+        except Exception as exc:
+            logger.warning("[today] core image tool failed: %s", type(exc).__name__)
+            return "生图服务暂时不可用，请稍后再试。", None
+        if not result.startswith("图片已发送"):
+            return _core_error(result), None
+
+        path = request.image_path
+        core_images = getattr(getattr(handler, "__self__", None), "_last_images", None)
+        if path is not None and isinstance(core_images, dict):
+            key = _key(event)
+            if core_images.get(key) == str(path):
+                core_images.pop(key, None)
+        if path is not None and self.config.get("cache_enable", True):
+            try:
+                return result, await asyncio.to_thread(path.read_bytes)
+            except OSError as exc:
+                logger.warning("[today] output image unavailable for cache: %s", type(exc).__name__)
+        return result, None
+
+    async def _generate_direct(self, event, prompt, avatar):
         cfg = _cfg()
         img = self.config.get("image_api") or {}
         out = self.config.get("image_output") or {}
-        defaults = _astrbot_defaults()
-        key = str(img.get("api_key") or self.config.get("api_key") or defaults.get("api_key") or cfg.get("api_key") or "")
+        base, key, proxy, model = _image_service(self.config, cfg)
         if not key:
-            return "\u672a\u914d\u7f6e API Key\uff0c\u4e14\u751f\u56fe\u6838\u5fc3\u63d2\u4ef6\u4e0d\u53ef\u7528\u3002"
-        base = str(img.get("base_url") or self.config.get("api_base") or defaults.get("base_url") or cfg.get("base_url") or "https://api.openai.com/v1").rstrip("/")
-        proxy = img.get("proxy") or self.config.get("proxy") or defaults.get("proxy") or cfg.get("proxy") or None
-        model = str(img.get("model") or self.config.get("model") or defaults.get("model") or cfg.get("model") or "gpt-image-2.6-flare")
+            return "请在今日群友的生图接口中填写与接口地址对应的 API Key。", None
         size = str(out.get("size") or img.get("size") or self.config.get("size") or cfg.get("default_size") or "1024x1024")
         quality = str(out.get("quality") or img.get("quality") or self.config.get("quality") or cfg.get("default_quality") or "medium")
-        bg = str(out.get("background") or img.get("background") or self.config.get("background") or "opaque")
-        timeout = int(img.get("timeout") or self.config.get("timeout") or cfg.get("timeout") or 300)
-        avatar = getattr(self, "_avatar_url", "") or f"https://q1.qlogo.cn/g?b=qq&nk={event.get_sender_id()}&s=640"
+        background = str(out.get("background") or img.get("background") or self.config.get("background") or "opaque")
         try:
+            timeout = int(img.get("timeout") or self.config.get("timeout") or cfg.get("timeout") or 300)
             async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as session:
-                async with session.get(avatar, proxy=proxy) as r:
-                    raw = await r.read()
-                    if r.status != 200 or not raw:
-                        return "\u5934\u50cf\u4e0b\u8f7d\u5931\u8d25\u3002"
+                async with session.get(avatar, proxy=proxy) as response:
+                    raw = await response.read()
+                    if response.status != 200 or not raw:
+                        return "头像下载失败，请稍后再试。", None
                 form = aiohttp.FormData()
-                form.add_field("model", model)
-                form.add_field("prompt", prompt)
-                form.add_field("size", size)
-                form.add_field("quality", quality)
-                form.add_field("n", "1")
-                form.add_field("background", bg)
+                for field, value in {
+                    "model": model, "prompt": prompt, "size": size, "quality": quality,
+                    "n": "1", "background": background,
+                }.items():
+                    form.add_field(field, value)
                 form.add_field("image[]", raw, filename="avatar.png", content_type="image/png")
-                async with session.post(base + "/images/edits", data=form,
-                                        headers={"Authorization": "Bearer " + key}, proxy=proxy) as resp:
-                    data = await resp.json(content_type=None)
-                    if resp.status != 200:
-                        err = (data or {}).get("error") or {}
-                        return "\u751f\u56fe\u5931\u8d25\uff1aHTTP %s %s" % (resp.status, str(err.get("message") or data)[:160])
-                    items = (data or {}).get("data") or []
-                    b64 = (items[0] or {}).get("b64_json") if items else None
-                    if not b64:
-                        return "\u751f\u56fe\u6ca1\u6709\u8fd4\u56de\u56fe\u7247\u6570\u636e\u3002"
-                    raw = base64.b64decode(b64)
-                    tmp = tempfile.NamedTemporaryFile(prefix="today_", suffix=".png", delete=False)
-                    tmp.write(raw)
-                    tmp.close()
-                    self._last_tmp = tmp.name
-                    await event.send(MessageChain([Image.fromFileSystem(tmp.name)]))
-                    return "\u56fe\u7247\u5df2\u53d1\u9001"
+                async with session.post(
+                    base + "/images/edits", data=form,
+                    headers={"Authorization": "Bearer " + key}, proxy=proxy,
+                ) as response:
+                    if response.status != 200:
+                        return f"生图失败（HTTP {response.status}）。请检查接口地址、Key 和模型。", None
+                    data = await response.json(content_type=None)
+                images = (data or {}).get("data") or []
+                encoded = (images[0] or {}).get("b64_json") if images else None
+                if not encoded:
+                    return "生图服务没有返回图片数据。", None
+                image = base64.b64decode("".join(encoded.split()), validate=True)
+                if not image:
+                    return "生图服务返回了空图片。", None
+                await event.send(MessageChain([Image.fromBytes(image)]))
+                return f"图片已发送（{model}，{size}，{quality}）。", image
         except Exception as exc:
-            logger.warning("[today] direct generation failed: %s", exc)
-            return "\u751f\u56fe\u8bf7\u6c42\u5931\u8d25\u3002"
+            logger.warning("[today] direct image request failed: %s", type(exc).__name__)
+            return "生图请求失败，请稍后再试或检查生图配置。", None
+
+    async def _target_qq(self, event, text):
+        for component in event.get_messages():
+            if isinstance(component, At):
+                qq = str(getattr(component, "qq", "") or "")
+                if QQ_NUMBER.fullmatch(qq):
+                    return qq, re.sub(r"(?<![0-9])" + qq + r"(?![0-9])", "", text, count=1)
+        match = re.match(r"@?([0-9]{5,12})(?=$|[\s,，。])", text)
+        if match:
+            return match.group(1), text[match.end():]
+        named = re.search(r"@([^\s(]+)", text)
+        bot = getattr(event, "bot", None)
+        gid = event.get_group_id()
+        if not named or bot is None or not gid:
+            return "", text
+        try:
+            response = await bot.call_action("get_group_member_list", group_id=int(gid))
+            members = response.get("data") if isinstance(response, dict) else response
+            name = named.group(1)
+            matches = {
+                str(row.get("user_id") or "") for row in members or []
+                if isinstance(row, dict) and name in (row.get("card"), row.get("nickname"))
+            }
+            matches = {qq for qq in matches if QQ_NUMBER.fullmatch(qq)}
+            if len(matches) == 1:
+                return matches.pop(), text[:named.start()] + text[named.end():]
+        except Exception as exc:
+            logger.warning("[today] member lookup failed: %s", type(exc).__name__)
+        return "", text
+
+    def _cache_paths(self, event, qq):
+        if not self.config.get("cache_enable", True):
+            return None
+        cache = Path(self.config.get("cache_dir") or (self.data_dir / "avatar_cache"))
+        group = str(event.get_group_id() or "")
+        if group.isascii() and group.isdecimal():
+            scope = group
+        else:
+            session = _key(event)
+            scope = "session_" + hashlib.sha256(session.encode()).hexdigest()[:24]
+        stem = f"{scope}_{qq}_{datetime.now():%Y-%m-%d}"
+        return cache / f"{stem}.png", cache / f"{stem}.json"
+
+    async def _appearance_result(self, event, text, reroll=0):
+        if not self.config.get("enable", True):
+            return "今日群友功能已关闭。"
+        text = re.sub(r"^/?(?:重抽今日群友|今日群友|群友头像)(?:\s+|$)", "", (text or "").strip())
+        qq, extra = await self._target_qq(event, text)
+        if not qq:
+            return "请在 QQ 里 @ 一位群友，或输入对方的 QQ 号。用法：/今日群友 @某人"
+        extra = re.sub(r"@[^\s]+|\(\s*\)", "", extra).strip(" ，,。")
+        paths = self._cache_paths(event, qq)
+        lock = self._cache_locks.setdefault(paths[0], asyncio.Lock()) if paths else nullcontext()
+        async with lock:
+            if paths and not reroll:
+                cached = await asyncio.to_thread(_read_cache, paths)
+                if cached:
+                    image, caption = cached
+                    await event.send(MessageChain([Image.fromBytes(image)]))
+                    return caption
+
+            pools = self.config.get("pools") or {}
+            logic = self.config.get("logic") or {}
+            custom = {}
+            custom_config = pools.get("custom")
+            for name, rows in custom_config.items() if isinstance(custom_config, dict) else ():
+                if not isinstance(rows, list):
+                    continue
+                entries = []
+                for row in rows:
+                    term, _, options = str(row).partition("|")
+                    tags, _, rarity = options.partition("|")
+                    if term.strip():
+                        entries.append({
+                            "text": term.strip(),
+                            "tags": [tag.strip() for tag in tags.split(",") if tag.strip()],
+                            "rarity": rarity.strip().upper() or "N",
+                        })
+                if entries:
+                    custom[name] = entries
+            try:
+                prompt, summary = await build_appearance_prompt(
+                    qq, extra, reroll,
+                    pools.get("pools_path") or PLUGIN_POOLS,
+                    pools.get("vectors_path") or PLUGIN_VECTORS,
+                    bool(pools.get("use_vectors", True)),
+                    self.config.get("embedding_api") or {},
+                    str(logic.get("prompt_header") or ""),
+                    str(logic.get("prompt_tail") or ""),
+                    custom, logic, pools.get("category_weights") or {},
+                )
+            except Exception as exc:
+                logger.warning("[today] appearance pool unavailable: %s", type(exc).__name__)
+                prompt = "保持头像人物的面部特征和辨识度，画成精致的二次元头像，方形构图。"
+                if extra:
+                    prompt += "额外要求：" + extra
+                summary = ""
+
+            avatar = f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=640"
+            status, image = await self._generate(event, prompt, avatar)
+            caption = status + "\n" + summary if status.startswith("图片已发送") and summary else status
+            if paths and image and status.startswith("图片已发送"):
+                try:
+                    await asyncio.to_thread(_write_cache, paths, image, caption)
+                except OSError as exc:
+                    logger.warning("[today] cache write failed: %s", type(exc).__name__)
+            return caption
 
     @filter.command("今日群友")
     async def group_avatar_img2img(self, event: AstrMessageEvent, text: str = ""):
-        """@群友并用当前默认生图设置，把该群友头像做成图生图。用法：/今日群友 @某人 [额外描述]"""
-        if not self.config.get("enable", True):
-            yield event.plain_result("今日群友功能已关闭。")
-            return
-        backend = _load_json(BACKEND_PATH).get(_key(event)) or "gpt"
-        if backend not in ("gpt", "openai"):
-            yield event.plain_result("当前会话画图接口不是 GPT，先发 /画图接口 gpt 再用。")
-            return
-
-        qq = ""
-        for comp in event.get_messages():
-            if isinstance(comp, At):
-                qq = str(getattr(comp, "qq", "") or "")
-                if qq:
-                    break
-        if not qq:
-            import re as _re
-            m = _re.search(r"\b(\d{5,12})\b", text or "")
-            if m:
-                qq = m.group(1)
-        if not qq and "@" in (text or ""):
-            try:
-                import re as _re
-                name = _re.search(r"@([^\s(]+)", text).group(1)
-                bot = getattr(event, "bot", None)
-                gid = event.get_group_id()
-                if bot is not None and gid:
-                    resp = await bot.call_action("get_group_member_list", group_id=int(gid))
-                    rows = resp.get("data") if isinstance(resp, dict) else resp
-                    for row in rows or []:
-                        if not isinstance(row, dict):
-                            continue
-                        if name in (str(row.get("card") or ""), str(row.get("nickname") or "")):
-                            qq = str(row.get("user_id") or "")
-                            break
-            except Exception:
-                pass
-        if not qq:
-            yield event.plain_result("要@一个群友，或者带上 QQ 号。用法：/群友头像 @某人 [额外描述]")
-            return
-
-        cache_dir = str(self.config.get("cache_dir") or (self.data_dir / "avatar_cache"))
-        os.makedirs(cache_dir, exist_ok=True)
-        gid = str(event.get_group_id() or "private")
-        day = datetime.now().strftime("%Y-%m-%d")
-        cache_img = os.path.join(cache_dir, f"{gid}_{qq}_{day}.png")
-        cache_meta = os.path.join(cache_dir, f"{gid}_{qq}_{day}.json")
-        reroll = bool(getattr(event, "_appearance_reroll", 0))
-        if self.config.get("cache_enable", True) and not reroll and os.path.exists(cache_img) and os.path.exists(cache_meta):
-            try:
-                meta = json.load(open(cache_meta, encoding="utf-8"))
-                await event.send(MessageChain([Image.fromFileSystem(cache_img)]))
-                yield event.plain_result(meta.get("caption") or "")
-                return
-            except Exception:
-                pass
-
-        import re as _re2
-        extra = (text or "").strip()
-        extra = _re2.sub(r"^/?今日群友|^/?群友头像", "", extra).strip()
-        extra = extra.replace("重抽", "").strip(" ，,。")
-        extra = _re2.sub(r"@[^\s]+", "", extra)
-        extra = _re2.sub(r"\(\d{5,12}\)", "", extra)
-        extra = _re2.sub(r"\b\d{5,12}\b", "", extra)
-        extra = extra.replace("()", "").strip(" ，,。")
-        summary = ""
-        pools_cfg = self.config.get("pools") or {}
-        logic_cfg = self.config.get("logic") or {}
-        emb_cfg = self.config.get("embedding_api") or {}
-        custom = {}
-        custom_cfg = pools_cfg.get("custom") or {}
-        if isinstance(custom_cfg, dict):
-            for _k, _rows in custom_cfg.items():
-                if not isinstance(_rows, list):
-                    continue
-                _parsed = []
-                for _line in _rows:
-                    _parts = [x.strip() for x in str(_line).split("|")]
-                    _text = _parts[0] if _parts else ""
-                    if not _text:
-                        continue
-                    _tags = [x for x in (_parts[1].split(",") if len(_parts) > 1 else []) if x]
-                    _rarity = (_parts[2].upper() if len(_parts) > 2 and _parts[2] else "N")
-                    _parsed.append({"text": _text, "tags": _tags, "rarity": _rarity})
-                if _parsed:
-                    custom[_k] = _parsed
-        try:
-            prompt, summary = await build_appearance_prompt(
-                qq, extra, getattr(event, "_appearance_reroll", 0),
-                pools_cfg.get("pools_path") or PLUGIN_POOLS,
-                pools_cfg.get("vectors_path") or PLUGIN_VECTORS,
-                bool(pools_cfg.get("use_vectors", True)),
-                emb_cfg, str(logic_cfg.get("prompt_header") or ""),
-                str(logic_cfg.get("prompt_tail") or ""), custom,
-                logic_cfg, pools_cfg.get("category_weights") or {},
-            )
-        except Exception as exc:
-            logger.warning("[openai_image] 外貌池抽样失败: %s", exc)
-            prompt = "保持头像人物的面部特征和辨识度，画成精致的二次元头像，方形构图。"
-            if extra:
-                prompt += "；额外要求：" + extra
-
-        avatar = f"https://q1.qlogo.cn/g?b=qq&nk={qq}&s=640"
-        comp = Image(file=avatar)
-        chain = getattr(getattr(event, "message_obj", None), "message", None)
-        if chain is None:
-            yield event.plain_result("读不到当前消息结构，暂时画不了。")
-            return
-        chain.append(comp)
-        event._skip_prompt_merge = True
-        try:
-            self._avatar_url = avatar
-            result = await self._generate(event, prompt)
-        finally:
-            try:
-                delattr(event, "_skip_prompt_merge")
-            except Exception:
-                pass
-            try:
-                chain.remove(comp)
-            except Exception:
-                pass
-        if str(result).startswith("图片已发送"):
-            cfg = dict(_cfg())
-            cfg.update({k: v for k, v in self.config.items() if v not in (None, "")})
-            sess = {}
-            model = sess.get("model") or cfg.get("model") or "gpt-image-2.6-flare"
-            size = sess.get("size") or cfg.get("default_size") or "1024x1024"
-            quality = sess.get("quality") or cfg.get("default_quality") or "medium"
-            fmt = sess.get("output_format") or "png"
-            head = f"{model}｜{size}｜{quality}｜{fmt}"
-            caption = head + ("\n" + summary if summary else "")
-            try:
-                os.makedirs(cache_dir, exist_ok=True)
-                tmp = self._last_tmp
-                if tmp and os.path.exists(tmp):
-                    shutil.copyfile(tmp, cache_img)
-                    json.dump({"caption": caption, "summary": summary, "prompt": prompt,
-                               "ts": datetime.now().isoformat()},
-                              open(cache_meta, "w", encoding="utf-8"), ensure_ascii=False)
-            except Exception as exc:
-                logger.warning("[openai_image] 缓存头像失败: %s", exc)
-            yield event.plain_result(caption)
-        else:
-            yield event.plain_result(result)
+        """按群友头像生成今日外貌。用法：/今日群友 @某人 [额外描述]"""
+        yield event.plain_result(await self._appearance_result(event, text))
 
     @filter.command("重抽今日群友")
     async def reroll_avatar(self, event: AstrMessageEvent, text: str = ""):
-        """重抽一次今日外貌。用法：/重抽今日群友 @某人"""
+        """重抽今日外貌。用法：/重抽今日群友 @某人"""
         if not self.config.get("enable_reroll", True):
             yield event.plain_result("当前未开启重抽。发送 /今日群友 可查看今天的图片。")
             return
-        event._appearance_reroll = random.randrange(1, 10 ** 9)
-        try:
-            async for r in self.group_avatar_img2img(event, text):
-                yield r
-        finally:
-            try:
-                delattr(event, "_appearance_reroll")
-            except Exception:
-                pass
+        yield event.plain_result(await self._appearance_result(event, text, random.randrange(1, 10 ** 9)))
 
     @filter.command("群友头像")
     async def group_avatar_alias(self, event: AstrMessageEvent, text: str = ""):
-        """旧命令别名。"""
-        async for r in self.group_avatar_img2img(event, text):
-            yield r
-
+        """今日群友的别名。"""
+        yield event.plain_result(await self._appearance_result(event, text))
