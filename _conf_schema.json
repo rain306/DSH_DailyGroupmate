@@ -32,13 +32,20 @@
   "image_api": {
     "description": "生图接口",
     "type": "object",
-    "hint": "独立模式使用；兼容 OpenAI /images/edits 的接口",
+    "hint": "独立生图时使用，可选择 AstrBot 中已有的模型，也可以填写图生图接口",
     "items": {
+      "provider_id": {
+        "description": "从 AstrBot 选择生图模型",
+        "type": "string",
+        "default": "",
+        "_special": "select_provider",
+        "hint": "选择支持 OpenAI /images/edits 的模型，会使用该模型的地址、Key 和代理。留空时使用下方设置"
+      },
       "base_url": {
         "description": "接口地址",
         "type": "string",
         "default": "",
-        "hint": "填支持图生图的服务基础地址。只填 Key 时使用 OpenAI 官方接口；地址和 Key 都留空时尝试复用已配置的生图服务"
+        "hint": "填支持图生图的服务基础地址。只填 Key 时使用 OpenAI 官方接口；地址和 Key 都留空时尝试复用 OpenAI 生图插件的服务"
       },
       "api_key": {
         "description": "生图 API Key",
@@ -51,7 +58,7 @@
         "description": "生图模型",
         "type": "string",
         "default": "",
-        "hint": "建议填写服务商提供的图生图模型；留空时优先使用同一接口的已配置模型"
+        "hint": "填写该接口支持的图生图模型；留空时优先使用相同地址的 OpenAI 生图插件模型"
       },
       "proxy": {
         "description": "代理地址",
@@ -69,13 +76,20 @@
   "embedding_api": {
     "description": "向量接口",
     "type": "object",
-    "hint": "用于语义加权；不配置也可以按标签权重抽样",
+    "hint": "用于语义加权；没有可用向量时按标签等权重抽取",
     "items": {
+      "provider_id": {
+        "description": "从 AstrBot 选择向量模型",
+        "type": "string",
+        "default": "使用下方设置",
+        "options": ["使用下方设置"],
+        "hint": "可选 AstrBot 中已启用的向量模型。新增或修改模型后，可重载今日群友刷新列表"
+      },
       "api_key": {
         "description": "向量 API Key",
         "type": "string",
         "default": "",
-        "hint": "填写当前向量接口的 Key；留空时只复用相同地址的 dashscope_embedding Key",
+        "hint": "手动配置时填写该接口的 Key；留空时可复用相同接口地址的 DashScope 向量 Key",
         "secret": true
       },
       "endpoint": {
@@ -88,13 +102,13 @@
         "description": "向量模型",
         "type": "string",
         "default": "",
-        "hint": "留空使用 DashScope 默认向量模型"
+        "hint": "手动配置时，留空使用内置向量库对应的 qwen3.7-text-embedding-flash"
       },
       "dimension": {
         "description": "向量维度",
         "type": "int",
         "default": 1024,
-        "hint": "内置向量库使用 1024 维；没有兼容的词条向量时按标签等权重抽取"
+        "hint": "内置向量库使用 1024 维。选择 AstrBot 向量模型时，优先使用该模型的维度"
       },
       "timeout": {
         "description": "超时秒数",

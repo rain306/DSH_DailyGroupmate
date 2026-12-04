@@ -35,6 +35,8 @@ OPENAI_IMAGE_BASE = "https://api.openai.com/v1"
 DASHSCOPE_EMBEDDING_ENDPOINT = (
     "https://dashscope.aliyuncs.com/api/v1/services/embeddings/text-embedding/text-embedding"
 )
+BUNDLED_EMBEDDING_MODEL = "qwen3.7-text-embedding-flash"
+MANUAL_EMBEDDING = "使用下方设置"
 BACKEND_PATH = "/AstrBot/data/plugin_data/draw_backend.json"
 RARITY_WEIGHT = {"N": 1.0, "R": 0.55, "SR": 0.22, "SSR": 0.06, "UR": 0.015}
 EMB_CACHE = {}
@@ -120,30 +122,6 @@ def _today_context(now):
 
 
 
-def _astrbot_defaults():
-    """Read AstrBot's default provider and return key/base/model/proxy."""
-    try:
-        d = json.load(open("/AstrBot/data/cmd_config.json", encoding="utf-8-sig"))
-        default_id = str(((d.get("agent_runner") or {}).get("config") or {}).get("model", {}).get("provider_id") or "")
-        source_id = default_id.split("/", 1)[0] if "/" in default_id else default_id
-        model = ""
-        for p in d.get("provider") or []:
-            if isinstance(p, dict) and p.get("id") == default_id:
-                model = str(p.get("model") or "")
-                break
-        for src in d.get("provider_sources") or []:
-            if isinstance(src, dict) and src.get("id") == source_id:
-                keys = src.get("key") or []
-                return {
-                    "api_key": str(keys[0]) if keys else "",
-                    "base_url": str(src.get("api_base") or ""),
-                    "model": model,
-                    "proxy": str(src.get("proxy") or ""),
-                }
-    except Exception:
-        pass
-    return {}
-
 def _api_address(value):
     return str(value or "").strip().rstrip("/")
 
@@ -158,7 +136,7 @@ def _image_service(config, core_config):
         "model": config.get("model"),
     }
     core = {**core_config, "base_url": _api_address(core_config.get("base_url")) or OPENAI_IMAGE_BASE}
-    sources = (legacy, _astrbot_defaults(), core)
+    sources = (legacy, core)
     base = _api_address(image.get("base_url"))
     if not base:
         if image_key:
@@ -194,26 +172,32 @@ def _embedding_key(endpoint):
     return ""
 
 
-async def _embed_text(text, cfg=None):
+async def _embed_text(text, cfg=None, provider=None):
     cfg = cfg or {}
-    endpoint = _api_address(cfg.get("endpoint")) or DASHSCOPE_EMBEDDING_ENDPOINT
-    key = str(cfg.get("api_key") or "").strip() or _embedding_key(endpoint)
-    if not key:
-        return None
-    model = str(cfg.get("model") or "qwen3.7-text-embedding-flash")
-    dimension = int(cfg.get("dimension") or 1024)
-    cache_key = (endpoint, model, dimension, text)
+    timeout = int(cfg.get("timeout") or 8)
+    if provider is not None:
+        cache_key = (provider, provider.get_model(), provider.get_dim(), text)
+    else:
+        endpoint = _api_address(cfg.get("endpoint")) or DASHSCOPE_EMBEDDING_ENDPOINT
+        key = str(cfg.get("api_key") or "").strip() or _embedding_key(endpoint)
+        if not key:
+            return None
+        model = str(cfg.get("model") or BUNDLED_EMBEDDING_MODEL)
+        dimension = int(cfg.get("dimension") or 1024)
+        cache_key = (endpoint, model, dimension, text)
     if cache_key in EMB_CACHE:
         return EMB_CACHE[cache_key]
-    timeout = int(cfg.get("timeout") or 8)
     try:
-        payload = json.dumps({"model": model, "input": {"texts": [text]},
-                              "parameters": {"dimension": dimension}}).encode()
-        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
-            async with s.post(endpoint, data=payload,
-                              headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}) as r:
-                d = await r.json(content_type=None)
-        vec = (d.get("output") or {}).get("embeddings", [{}])[0].get("embedding")
+        if provider is not None:
+            vec = await asyncio.wait_for(provider.get_embedding(text), timeout)
+        else:
+            payload = json.dumps({"model": model, "input": {"texts": [text]},
+                                  "parameters": {"dimension": dimension}}).encode()
+            async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=timeout)) as s:
+                async with s.post(endpoint, data=payload,
+                                  headers={"Authorization": "Bearer " + key, "Content-Type": "application/json"}) as r:
+                    d = await r.json(content_type=None)
+            vec = (d.get("output") or {}).get("embeddings", [{}])[0].get("embedding")
         if vec:
             if len(EMB_CACHE) >= 64:
                 EMB_CACHE.clear()
@@ -307,7 +291,7 @@ def _weighted_pick(items, ctx_tags, rng, holiday, season="", pool_vectors=None, 
     return rng.choices(items, weights=scores, k=1)[0]["text"] if any(scores) else ""
 
 
-async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOLS, vectors_path=PLUGIN_VECTORS, use_vectors=True, embedding_cfg=None, prompt_header="", prompt_tail="", custom_pools=None, logic=None, cat_weights=None):
+async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOLS, vectors_path=PLUGIN_VECTORS, use_vectors=True, embedding_cfg=None, prompt_header="", prompt_tail="", custom_pools=None, logic=None, cat_weights=None, embedding_provider=None):
     pools = _load_json(pools_path)
     if not pools:
         raise ValueError("Appearance pool is missing or empty")
@@ -324,9 +308,21 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
     mode = _pick_mode(logic)
     use_semantics = use_vectors and mode in ("balanced", "tag_first") and _weight(logic, "semantic_weight", 0.8) > 0
     pool_vectors = {}
+    embedding_cfg = embedding_cfg or {}
     if use_semantics:
-        dimension = int((embedding_cfg or {}).get("dimension") or 1024)
-        for category, entries in _load_appearance_vectors(vectors_path).items():
+        if embedding_provider is not None:
+            model = embedding_provider.get_model()
+            dimension = embedding_provider.get_dim() or int(embedding_cfg.get("dimension") or 1024)
+        else:
+            model = str(embedding_cfg.get("model") or BUNDLED_EMBEDDING_MODEL)
+            dimension = int(embedding_cfg.get("dimension") or 1024)
+        bundled = Path(vectors_path).resolve() == Path(PLUGIN_VECTORS).resolve()
+        vectors = (
+            _load_appearance_vectors(vectors_path)
+            if not bundled or model == BUNDLED_EMBEDDING_MODEL
+            else {}
+        )
+        for category, entries in vectors.items():
             compatible = {
                 entry["text"]: entry["vector"]
                 for entry in entries
@@ -334,7 +330,10 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
             }
             if compatible:
                 pool_vectors[category] = compatible
-    ctx_vec = await _embed_text(label + "，" + "，".join(sorted(ctx)), embedding_cfg) if pool_vectors else None
+    ctx_vec = (
+        await _embed_text(label + "，" + "，".join(sorted(ctx)), embedding_cfg, embedding_provider)
+        if pool_vectors else None
+    )
 
     def pick(key, species_vec=None, wardrobe_items=()):
         weight = _weight(cat_weights, key, 1.0)
@@ -366,7 +365,10 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
             species_rarity = str(v_item.get("rarity") or species_rarity)
     no_hair = bool(v_item.get("hairless")) if variants else False
     no_eyes = bool(v_item.get("no_eyes")) if variants else False
-    species_vec = await _embed_text(species_desc, embedding_cfg) if pool_vectors and species_desc else None
+    species_vec = (
+        await _embed_text(species_desc, embedding_cfg, embedding_provider)
+        if pool_vectors and species_desc else None
+    )
     wardrobe = species_item.get("wardrobe") or {}
 
     def choose(key):
@@ -486,12 +488,16 @@ def _core_error(result):
     return "本次生图失败，请稍后再试或检查生图配置。"
 
 
-@register("today", "local", "今日群友", "1.2.5")
+@register("today", "local", "今日群友", "1.2.6")
 class MoyuToday(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context, config)
         self.config = dict(config or {})
         self._cache_locks = WeakValueDictionary()
+        schema = getattr(config, "schema", None)
+        if schema:
+            models = sorted(p.provider_config["id"] for p in context.get_all_embedding_providers())
+            schema["embedding_api"]["items"]["provider_id"]["options"] = [MANUAL_EMBEDDING, *models]
         try:
             self.data_dir = Path(StarTools.get_data_dir())
         except Exception:
@@ -535,9 +541,26 @@ class MoyuToday(Star):
         cfg = _cfg()
         img = self.config.get("image_api") or {}
         out = self.config.get("image_output") or {}
-        base, key, proxy, model = _image_service(self.config, cfg)
-        if not key:
-            return "请在今日群友的生图接口中填写与接口地址对应的 API Key。", None
+        provider_id = str(img.get("provider_id") or "").strip()
+        if provider_id:
+            provider = self.context.get_provider_by_id(provider_id)
+            if provider is None or not callable(getattr(provider, "text_chat", None)):
+                return "所选的生图模型不可用，请在今日群友的插件配置中重新选择。", None
+            settings = provider.provider_config
+            base = _api_address(settings.get("api_base"))
+            if not base and settings.get("type") == "openai_chat_completion":
+                base = OPENAI_IMAGE_BASE
+            model = provider.get_model()
+            key = str(provider.get_current_key() or "").strip()
+            proxy = settings.get("proxy") or None
+            if not base or not model:
+                return "请为所选模型配置支持图生图的接口地址和模型名称。", None
+            if not key:
+                return "请在 AstrBot 模型设置中为所选生图模型配置 API Key。", None
+        else:
+            base, key, proxy, model = _image_service(self.config, cfg)
+            if not key:
+                return "请在今日群友的生图接口中选择模型，或填写与接口地址对应的 API Key。", None
         size = str(out.get("size") or img.get("size") or self.config.get("size") or cfg.get("default_size") or "1024x1024")
         quality = str(out.get("quality") or img.get("quality") or self.config.get("quality") or cfg.get("default_quality") or "medium")
         background = str(out.get("background") or img.get("background") or self.config.get("background") or "opaque")
@@ -655,16 +678,29 @@ class MoyuToday(Star):
                         })
                 if entries:
                     custom[name] = entries
+            embedding_cfg = self.config.get("embedding_api") or {}
+            embedding_id = str(embedding_cfg.get("provider_id") or "").strip()
+            use_vectors = bool(pools.get("use_vectors", True))
+            embedding_provider = None
+            if use_vectors and embedding_id and embedding_id != MANUAL_EMBEDDING:
+                embedding_provider = next(
+                    (p for p in self.context.get_all_embedding_providers()
+                     if p.provider_config["id"] == embedding_id),
+                    None,
+                )
+                use_vectors = embedding_provider is not None
+
             try:
                 prompt, summary = await build_appearance_prompt(
                     qq, extra, reroll,
                     pools.get("pools_path") or PLUGIN_POOLS,
                     pools.get("vectors_path") or PLUGIN_VECTORS,
-                    bool(pools.get("use_vectors", True)),
-                    self.config.get("embedding_api") or {},
+                    use_vectors,
+                    embedding_cfg,
                     str(logic.get("prompt_header") or ""),
                     str(logic.get("prompt_tail") or ""),
                     custom, logic, pools.get("category_weights") or {},
+                    embedding_provider=embedding_provider,
                 )
             except Exception as exc:
                 logger.warning("[today] appearance pool unavailable: %s", type(exc).__name__)

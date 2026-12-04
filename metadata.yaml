@@ -5,7 +5,7 @@ desc: >-
   Generate a daily avatar illustration from a group member's QQ avatar.
   Supports bundled appearance pools, semantic vectors, visual custom pools,
   configurable image/embedding APIs, and standalone OpenAI-compatible image edits.
-version: 1.2.5
+version: 1.2.6
 author: "\u5927\u80a5\u9c7c"
 help: "/今日群友 @某人；/重抽今日群友 @某人；/群友头像 @某人"
 repo: https://github.com/rain306/DSH_DailyGroupmate
