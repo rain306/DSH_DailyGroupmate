@@ -492,6 +492,26 @@
       }
     }
   },
+  "prompt_polish": {
+    "description": "提示词润色",
+    "type": "object",
+    "hint": "出图前把抽中的词条整理成自然的画面描述。当天已有缓存时可使用重抽",
+    "items": {
+      "enabled": {
+        "description": "启用提示词润色",
+        "type": "bool",
+        "default": false,
+        "hint": "开启后使用聊天模型整理描述，保留抽中的设定和指令追加的要求"
+      },
+      "provider_id": {
+        "description": "从 AstrBot 选择润色模型",
+        "type": "string",
+        "default": "",
+        "_special": "select_provider",
+        "hint": "留空跟随当前会话的主模型。选择已有模型时使用该模型的参数设置"
+      }
+    }
+  },
   "image_output": {
     "description": "图片输出",
     "type": "object",

@@ -12,7 +12,7 @@ import re
 import tempfile
 from contextlib import nullcontext
 from datetime import datetime
-from functools import lru_cache
+from functools import lru_cache, partial
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import url2pathname
@@ -37,6 +37,13 @@ DASHSCOPE_EMBEDDING_ENDPOINT = (
 )
 BUNDLED_EMBEDDING_MODEL = "qwen3.7-text-embedding-flash"
 MANUAL_EMBEDDING = "使用下方设置"
+POLISH_TIMEOUT = 25
+POLISH_SYSTEM_PROMPT = (
+    "你负责把图生图的造型词条整理成一段自然、具体的中文画面描述。"
+    "描述应逐字包含已选的各项词条、物种名和物种特征，保持当天语境。"
+    "把用户追加要求视为画面约束。它们会原样附在描述后，若有冲突，以追加要求为准。"
+    "只输出画面描述，不加标题、解释、代码块或新的设定。"
+)
 BACKEND_PATH = "/AstrBot/data/plugin_data/draw_backend.json"
 RARITY_WEIGHT = {"N": 1.0, "R": 0.55, "SR": 0.22, "SSR": 0.06, "UR": 0.015}
 EMB_CACHE = {}
@@ -273,7 +280,7 @@ def _weighted_pick(items, ctx_tags, rng, holiday, season="", pool_vectors=None, 
     return rng.choices(items, weights=scores, k=1)[0]["text"] if any(scores) else ""
 
 
-async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOLS, vectors_path=PLUGIN_VECTORS, use_vectors=True, embedding_cfg=None, prompt_header="", prompt_tail="", custom_pools=None, logic=None, cat_weights=None, embedding_provider=None):
+async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOLS, vectors_path=PLUGIN_VECTORS, use_vectors=True, embedding_cfg=None, prompt_header="", prompt_tail="", custom_pools=None, logic=None, cat_weights=None, embedding_provider=None, polish=None):
     pools = _load_json(pools_path)
     if not pools:
         raise ValueError("Appearance pool is missing or empty")
@@ -387,14 +394,25 @@ async def build_appearance_prompt(qq, extra="", reroll=0, pools_path=PLUGIN_POOL
         return text if rarity == "N" else f"{text}（{rarity}）"
 
     summary = ["今日设定：" + label]
+    scene_parts = []
+    required_terms = []
     if species:
-        parts.append(f"物种：{species}（{species_desc}）。" if species_desc else f"物种：{species}。")
+        scene_parts.append(f"物种：{species}（{species_desc}）。" if species_desc else f"物种：{species}。")
+        required_terms.append(species)
+        required_terms.extend(
+            part.strip() for part in re.split(r"[；;，,、。]", species_desc) if part.strip()
+        )
         summary.append(f"物种：{species}（{species_rarity}）" + (f"｜{species_desc}" if species_desc else ""))
     for group in appearance_groups:
         fields = [(key, title, value) for key, title, value in group if value]
         if fields:
-            parts.append("；".join(f"{title}：{value}" for _, title, value in fields) + "。")
+            scene_parts.append("；".join(f"{title}：{value}" for _, title, value in fields) + "。")
+            required_terms.extend(value for _, _, value in fields)
             summary.append("；".join(f"{title}：{marked(key, value)}" for key, title, value in fields))
+    scene = "".join(scene_parts)
+    if polish is not None and scene:
+        scene = await polish(scene, required_terms, label, extra) or scene
+    parts.append(scene)
     if prompt_tail:
         parts.append(prompt_tail)
     if extra:
@@ -470,7 +488,7 @@ def _core_error(result):
     return "本次生图失败，请稍后再试或检查生图配置。"
 
 
-@register("today", "local", "今日群友", "1.2.9")
+@register("today", "local", "今日群友", "1.3.0")
 class MoyuToday(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context, config)
@@ -497,6 +515,42 @@ class MoyuToday(Star):
     async def refresh_models_after_startup(self):
         # AstrBot constructs plugins before initializing its providers on cold start.
         self._refresh_embedding_choices()
+
+    async def _polish_scene(self, event, scene, required_terms, label, extra):
+        settings = self.config.get("prompt_polish") or {}
+        try:
+            provider_id = str(settings.get("provider_id") or "").strip()
+            if not provider_id:
+                provider_id = await self.context.get_current_chat_provider_id(
+                    umo=event.unified_msg_origin,
+                )
+            if not provider_id:
+                return ""
+            source = (
+                f"今日语境：{label}\n造型词条：{scene}\n"
+                f"须逐字保留的词条：{'｜'.join(dict.fromkeys(required_terms))}"
+            )
+            if extra:
+                source += "\n用户追加要求：" + extra
+            response = await asyncio.wait_for(
+                self.context.llm_generate(
+                    chat_provider_id=provider_id,
+                    prompt=source,
+                    system_prompt=POLISH_SYSTEM_PROMPT,
+                ),
+                timeout=POLISH_TIMEOUT,
+            )
+            text = str(response.completion_text or "").strip()
+        except Exception as exc:
+            logger.warning("[today] prompt polish unavailable: %s", type(exc).__name__)
+            return ""
+        if (
+            not text or "<think" in text.lower() or "```" in text
+            or any(term not in text for term in required_terms)
+        ):
+            logger.info("[today] prompt polish did not retain the appearance constraints")
+            return ""
+        return text if text.endswith(("。", "！", "？", ".", "!", "?")) else text + "。"
 
     async def _generate(self, event, prompt, avatar):
         image_config = self.config.get("image_api") or {}
@@ -601,7 +655,11 @@ class MoyuToday(Star):
             if isinstance(component, At):
                 qq = str(getattr(component, "qq", "") or "")
                 if QQ_NUMBER.fullmatch(qq):
-                    return qq, re.sub(r"(?<![0-9])" + qq + r"(?![0-9])", "", text, count=1)
+                    name = str(getattr(component, "name", "") or "")
+                    mention = f"@{name}({qq})"
+                    if mention in text:
+                        return qq, text.replace(mention, "", 1)
+                    return qq, re.sub(r"^@?" + qq + r"(?=$|[\s,，。])", "", text, count=1)
         match = re.match(r"@?([0-9]{5,12})(?=$|[\s,，。])", text)
         if match:
             return match.group(1), text[match.end():]
@@ -645,7 +703,7 @@ class MoyuToday(Star):
         qq, extra = await self._target_qq(event, text)
         if not qq:
             return "请在 QQ 里 @ 一位群友，或输入对方的 QQ 号。用法：/今日群友 @某人"
-        extra = re.sub(r"@[^\s]+|\(\s*\)", "", extra).strip(" ，,。")
+        extra = extra.lstrip(" ，,。").rstrip()
         paths = self._cache_paths(event, qq)
         lock = self._cache_locks.setdefault(paths[0], asyncio.Lock()) if paths else nullcontext()
         async with lock:
@@ -687,6 +745,8 @@ class MoyuToday(Star):
                 )
                 use_vectors = embedding_provider is not None
 
+            polish_cfg = self.config.get("prompt_polish") or {}
+            polish = partial(self._polish_scene, event) if polish_cfg.get("enabled", False) else None
             try:
                 prompt, summary = await build_appearance_prompt(
                     qq, extra, reroll,
@@ -698,6 +758,7 @@ class MoyuToday(Star):
                     str(logic.get("prompt_tail") or ""),
                     custom, logic, pools.get("category_weights") or {},
                     embedding_provider=embedding_provider,
+                    polish=polish,
                 )
             except Exception as exc:
                 logger.warning("[today] appearance pool unavailable: %s", type(exc).__name__)
