@@ -1,7 +1,7 @@
 # 今日群友
 
 [![Python 3.12](https://img.shields.io/badge/Python-3.12-3776AB?logo=python&logoColor=white)](#安装和开始使用)
-[![插件版本 v1.3.1](https://img.shields.io/badge/Release-v1.3.0-238636)](https://github.com/rain306/DSH_DailyGroupmate/releases/tag/v1.3.1)
+[![插件版本 v1.3.1](https://img.shields.io/badge/Release-v1.3.1-238636)](https://github.com/rain306/DSH_DailyGroupmate/releases/tag/v1.3.1)
 [![AstrBot 4.13 至 4.x](https://img.shields.io/badge/AstrBot-4.13%E2%80%934.x-6F42C1)](#安装和开始使用)
 [![MIT 许可证](https://img.shields.io/badge/License-MIT-59636E)](LICENSE)
 
