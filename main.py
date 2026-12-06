@@ -488,7 +488,7 @@ def _core_error(result):
     return "本次生图失败，请稍后再试或检查生图配置。"
 
 
-@register("today", "local", "今日群友", "1.3.0")
+@register("today", "local", "今日群友", "1.3.1")
 class MoyuToday(Star):
     def __init__(self, context: Context, config=None):
         super().__init__(context, config)
